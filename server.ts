@@ -27,7 +27,8 @@ import { registerLibraryRoutes, cleanSvg, cleanCoding, EXTRA_CODING, EXTRA_DESIG
 import { registerLiveSessionRoutes, loadLiveSession } from "./server/liveSessions.ts";
 import { historyBlock, resumeInstruction, ResumeContext } from "./server/resume.ts";
 import { rateLimit } from "./server/limits.ts";
-import { Timing, DEFAULT_TIMING, normalizeTiming, timingPhrase, gradingTimingNote, timerMessage } from "./prompts/timing.ts";
+import { createLiveRecovery } from "./server/liveRecovery.ts";
+import { Timing, DEFAULT_TIMING, normalizeTiming, timingPhrase, gradingTimingNote, timerMessage, clockNote } from "./prompts/timing.ts";
 import { generate, extractJson, LlmConfig, LlmError, Provider, PROVIDERS, PROVIDER_LABEL, MODEL_NAME_RE } from "./server/llm.ts";
 
 dotenv.config();
@@ -754,7 +755,6 @@ wss.on("connection", (clientWs: WebSocket, req) => {
   // carries on; only a connection that cannot be resumed ends the interview.
   let resumeHandle: string | null = null;
   let liveSetup: { systemInstruction: string; voice: string; model: string } | null = null;
-  let reconnecting = false;
 
   const buildLive = (model: string, gen: number, attempt: { established: boolean }, handle: string | null, announce: boolean) => ({
     model,
@@ -870,60 +870,50 @@ wss.on("connection", (clientWs: WebSocket, req) => {
         console.warn(`Live session error on ${model}:`, lastLiveError);
       },
       onclose: (ev: any) => {
-        // Not ours to handle: our own cleanup/restart, or an attempt that never finished connecting (the
-        // fallback loop deals with those and must not tear down the lease while it tries the next model)
-        if (gen !== sessionGen || !attempt.established) return;
-        isConnected = false;
         const why = [ev?.code ? `code ${ev.code}` : "", ev?.reason || lastLiveError].filter(Boolean).join(": ");
-        console.warn(`Gemini live connection closed on ${model}${why ? ` (${why})` : ""}`);
-        void (async () => {
-          if (await reconnectLive(gen)) return;
-          if (gen !== sessionGen) return;
-          sendJson({
-            type: "error",
-            code: "live_dropped",
-            error: "The voice connection to Gemini dropped, so the interview was ended. You can restart it or continue in text chat.",
-            detail: `Model ${model}${why ? `, ${why}` : ""}`,
-          });
-          sendJson({ type: "status", status: "closed", message: "The voice session ended unexpectedly." });
-          // Release the interview lock now so restarting right away works
-          cleanupSession();
-        })();
+        void recovery.onClose(gen, attempt.established, { model, why });
       },
     },
   });
 
-  // Reopen the live connection from the last resumption handle. Returns false when it cannot be resumed.
-  const reconnectLive = async (gen: number): Promise<boolean> => {
-    if (reconnecting) return true;
-    if (!resumeHandle || !liveSetup || !ai) return false;
-    reconnecting = true;
-    try {
-      for (let i = 0; i < 3; i++) {
-        if (gen !== sessionGen || clientWs.readyState !== WebSocket.OPEN) return true;
-        try {
-          const attempt = { established: false };
-          const s = await ai.live.connect(buildLive(liveSetup.model, gen, attempt, resumeHandle, false));
-          attempt.established = true;
-          if (gen !== sessionGen) {
-            try { await s.close(); } catch {}
-            return true;
-          }
-          liveSession = s;
-          isConnected = true;
-          console.log(`Resumed the Gemini live connection on ${liveSetup.model}`);
-          return true;
-        } catch (err: any) {
-          lastLiveError = String(err?.message || err || "unknown error");
-          console.warn(`Resume attempt ${i + 1} failed:`, lastLiveError);
-          await new Promise((r) => setTimeout(r, 500 * (i + 1)));
-        }
-      }
-      return false;
-    } finally {
-      reconnecting = false;
-    }
-  };
+  // Decides what a close means and reopens the connection from the last resumption handle (see server/liveRecovery.ts)
+  const recovery = createLiveRecovery<any>({
+    getGen: () => sessionGen,
+    clientOpen: () => clientWs.readyState === WebSocket.OPEN,
+    getHandle: () => resumeHandle,
+    canResume: () => !!liveSetup && !!ai,
+    connect: async (handle, gen) => {
+      const attempt = { established: false };
+      const s = await ai!.live.connect(buildLive(liveSetup!.model, gen, attempt, handle, false));
+      attempt.established = true;
+      return s;
+    },
+    adopt: (s) => {
+      liveSession = s;
+      isConnected = true;
+      console.log(`Resumed the Gemini live connection on ${liveSetup?.model}`);
+    },
+    discard: (s) => s.close(),
+    onInterrupted: ({ model, why }) => {
+      isConnected = false;
+      console.warn(`Gemini live connection closed on ${model}${why ? ` (${why})` : ""}`);
+    },
+    onAttemptFailed: (err: any, n) => {
+      lastLiveError = String(err?.message || err || "unknown error");
+      console.warn(`Resume attempt ${n} failed:`, lastLiveError);
+    },
+    onDropped: ({ model, why }) => {
+      sendJson({
+        type: "error",
+        code: "live_dropped",
+        error: "The voice connection to Gemini dropped, so the interview was ended. You can restart it or continue in text chat.",
+        detail: `Model ${model}${why ? `, ${why}` : ""}`,
+      });
+      sendJson({ type: "status", status: "closed", message: "The voice session ended unexpectedly." });
+      // Release the interview lock now so restarting right away works
+      cleanupSession();
+    },
+  });
 
   // Helper to generate a conversational turn using Gemini 3.8 Flash
   const generateInterviewerTurn = async (userPrompt: string, isKickoff = false, isEvent = false) => {
@@ -1160,7 +1150,7 @@ Interviewer Spoken Response:`;
                   role: "user",
                   parts: [
                     {
-                      text: kickoffInstruction(currentQuestion, timing),
+                      text: kickoffInstruction(currentQuestion, timing) + (clockNote(0, timing) ? `\n${clockNote(0, timing)}` : ""),
                     },
                   ],
                 },
@@ -1258,7 +1248,7 @@ Interviewer Spoken Response:`;
         }
       } else if (msg.type === "time_check") {
         // Silent reminders near the end of a timed interview. Practice mode has no clock, so nothing is sent.
-        const note = timing.mode === "timed" ? timerMessage(Number(msg.remainingSeconds)) : null;
+        const note = timing.mode === "timed" ? timerMessage(Number(msg.remainingSeconds)) ?? clockNote(Number(msg.elapsedSeconds) || 0, timing) : null;
         if (note && liveSession && sessionMode === "live_socket" && isConnected) {
           liveSession.sendClientContent({ turns: [{ role: "user", parts: [{ text: note }] }], turnComplete: false });
         } else if (note && sessionMode === "conversational_engine" && isConnected) {

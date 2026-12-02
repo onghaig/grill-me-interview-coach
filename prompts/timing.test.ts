@@ -48,3 +48,13 @@ test('timer messages fire only near the end', () => {
 test('options round-trip through their ids', () => {
   for (const o of TIMING_OPTIONS) assert.equal(timingId(o.timing), o.id);
 });
+
+test('the interviewer is told the time and that there is plenty left early on', async () => {
+  const { clockNote } = await import('./timing.ts');
+  const note = clockNote(600, { mode: 'timed', minutes: 30 }, new Date('2026-01-01T14:32:00')) as string;
+  assert.match(note, /2:32 PM/);
+  assert.match(note, /10 of 30 minutes/);
+  assert.match(note, /plenty of time/);
+  assert.match(clockNote(1600, { mode: 'timed', minutes: 30 }) as string, /getting short/);
+  assert.equal(clockNote(100, { mode: 'practice' }), null);
+});
