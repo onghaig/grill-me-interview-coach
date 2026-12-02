@@ -1,4 +1,4 @@
-import { Timing, timeLimitSeconds } from "../prompts/timing.ts";
+import { Timing, timeLimitSeconds, clockNote } from "../prompts/timing.ts";
 
 export interface ResumeContext {
   transcript: { role: string; text: string }[];
@@ -28,9 +28,10 @@ export function resumeInstruction(ctx: ResumeContext, unanswered: boolean): stri
       : limit - ctx.elapsedSeconds <= 0
       ? "The time is up, so wrap up politely."
       : `About ${Math.max(1, Math.round((limit - ctx.elapsedSeconds) / 60))} minutes remain.`;
+  const clock = clockNote(ctx.elapsedSeconds, ctx.timing);
   const away = ctx.minutesAway >= 2 ? ` after about ${Math.min(ctx.minutesAway, 600)} minutes away` : "";
   return (
-    `[RESUME] The candidate is rejoining${away}. ${timeLine} ` +
+    `[RESUME] The candidate is rejoining${away}. ${timeLine}${clock ? ` ${clock}` : ""} ` +
     `In one short sentence welcome them back, then pick up exactly where you left off${unanswered ? " and respond to what they said last" : ""}. ` +
     "Do not repeat your opening, do not re-explain the problem, and do not mention a transcript or that you were given any notes. Keep it to two or three sentences."
   );

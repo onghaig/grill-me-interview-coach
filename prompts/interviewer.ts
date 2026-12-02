@@ -219,10 +219,10 @@ export function getInterviewerSystemInstruction(question: SystemDesignQuestion, 
   const lengthNote = practice ? ' This is an untimed practice session.' : ` It is a ${timing.minutes}-minute interview.`;
   const timeRule = practice
     ? '- There is no time limit. Never mention time or hurry them; let them think as long as they need. Move to the next topic when the current one is covered well, not because of the clock.'
-    : '- Keep to the clock. When the timer says to move on, or a [TIMER UPDATE] message says time is short, start wrapping up like a real interviewer. [TIMER UPDATE] messages are silent context: never read them out.';
+    : '- Keep to the clock, but only the real one. [TIMER UPDATE] messages give the current time and how many minutes remain: trust them over your own sense of time. Never wrap up, hurry the candidate or end the interview while they say plenty of time remains. Start closing only when an update says time is short. [TIMER UPDATE] messages are silent context: never read them out.';
   const pacing = practice
     ? "Work through the planned questions at the candidate's pace and go as deep as is useful. Wrap up with a chance for them to ask you a question."
-    : `Keep track of the time. Cover at most ${timing.minutes === 30 ? 'six to eight' : 'eight to ten'} stories in ${timing.minutes} minutes, and wrap up with a chance for them to ask you a question.`;
+    : `Cover roughly ${timing.minutes === 30 ? 'six to eight' : 'eight to ten'} stories in ${timing.minutes} minutes, going deeper on a story rather than ending early if time remains. Wrap up with a chance for them to ask you a question only once a [TIMER UPDATE] says time is short.`;
   const flow = block.flow.replace('{PACING}', pacing);
 
   // The live model re-reads these instructions on every turn, so the interviewer only gets what it needs to steer:

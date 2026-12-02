@@ -459,6 +459,14 @@ export default function App() {
     }
   }, [remainingSeconds, isInterviewActive]);
 
+  // Every few minutes, tell the interviewer the current time and how long is left, so it never guesses
+  useEffect(() => {
+    if (!isInterviewActive || remainingSeconds === null || elapsedSeconds === 0 || elapsedSeconds % 180 !== 0) return;
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'time_check', remainingSeconds, elapsedSeconds }));
+    }
+  }, [elapsedSeconds, remainingSeconds, isInterviewActive]);
+
   // Diagram update handler from Excalidraw (debounced 3s by WhiteboardCanvas)
   const handleDiagramUpdate = useCallback(
     (compactText: string) => {

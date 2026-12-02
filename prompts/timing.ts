@@ -52,3 +52,21 @@ export function timerMessage(remainingSeconds: number): string | null {
   if (remainingSeconds <= 300) return '[TIMER UPDATE]: About five minutes remain. Move toward wrapping up at the next natural moment.';
   return null;
 }
+
+/** Local wall-clock time as h:mm AM/PM. */
+export function clockTime(now: Date): string {
+  return now.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+}
+
+/** What the interviewer is told about the clock, so it never has to guess how much time is left. Null in practice mode. */
+export function clockNote(elapsedSeconds: number, t: Timing, now: Date = new Date()): string | null {
+  const limit = timeLimitSeconds(t);
+  if (limit === null) return null;
+  const elapsed = Math.max(0, Math.round(elapsedSeconds / 60));
+  const remaining = Math.max(0, Math.round((limit - elapsedSeconds) / 60));
+  const status =
+    limit - elapsedSeconds > 300
+      ? 'There is plenty of time left: do not wrap up, hurry the candidate or cut them off. Keep interviewing normally.'
+      : 'Time is getting short, so start moving toward a close at the next natural moment.';
+  return `[TIMER UPDATE]: The current time is ${clockTime(now)}. ${elapsed} of ${limit / 60} minutes have elapsed and about ${remaining} remain. ${status}`;
+}
