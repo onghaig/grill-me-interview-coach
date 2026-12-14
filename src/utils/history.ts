@@ -16,6 +16,8 @@ export interface SavedInterview {
   durationSeconds: number;
   /** How the interview was run. Missing on interviews saved before timing options existed. */
   timing?: Timing;
+  /** Staged low-level design: the last stage the interviewer released (0 is the base problem). */
+  stageIndex?: number;
   scorecard: ScorecardData | null;
 }
 

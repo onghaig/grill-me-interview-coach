@@ -41,6 +41,23 @@ export interface PlannedQuestion {
   anchor?: string;
 }
 
+/**
+ * One stage of a progressive low-level design interview. Stage 0 is the base problem; later stages are follow-ups the
+ * interviewer releases one at a time. ("Stage" rather than "phase": phases are the timer phases of system design.)
+ */
+export interface QuestionStage {
+  /** Short label for the panel, e.g. "Add electric-vehicle charging". */
+  title: string;
+  /** What the candidate is told: 1-3 sentences of Markdown, never the solution. */
+  brief: string;
+  /** 2-4 concrete requirements shown in the panel. */
+  requirements: string[];
+  /** PRIVATE: what the interviewer listens for and follow-ups for this stage. */
+  probes: string[];
+  /** PRIVATE: the signal that this stage is solid enough to move on. */
+  advanceWhen: string;
+}
+
 /** How a coding question can be run in the browser. "none" means the examples are read-only. */
 export interface CodingSpec {
   mode: 'function' | 'design' | 'none';
@@ -74,6 +91,10 @@ export interface SystemDesignQuestion {
   rubric?: Rubric;
   /** Behavioral interviews only: the question plan the interviewer works through. */
   plannedQuestions?: PlannedQuestion[];
+  /** Low-level design only. "progressive" questions start small and add follow-up stages; absent means "single". */
+  format?: 'single' | 'progressive';
+  /** Progressive questions only: 3-5 stages, stages[0] being the base problem that description states. */
+  stages?: QuestionStage[];
   /** Library questions: the catalog id, a small SVG picture for the statement, and what the Run button can execute. */
   libraryId?: string;
   diagramSvg?: string;
@@ -174,6 +195,22 @@ export const SYSTEM_DESIGN_QUESTIONS: SystemDesignQuestion[] = [
   }
 ];
 
+/** Whether a question runs as a staged interview: low-level design with a base problem and follow-up stages. */
+export function isProgressive(q: Pick<SystemDesignQuestion, 'type' | 'format' | 'stages'>): boolean {
+  return q.type === 'low_level_design' && q.format === 'progressive' && (q.stages?.length ?? 0) >= 3;
+}
+
+const STAGED_FLOW = `- This is a staged interview: you start with a small problem and add follow-up requirements one at a time, the way real machine-coding rounds work. The stage plan is in your private notes.
+- Begin with stage 1 only. Never mention later stages, how many there are, or that follow-ups are planned. If they ask what comes next, say you will see how this goes.
+- Within a stage: clarify requirements, then entities, then classes and interfaces, then have them write the key classes or method signatures in the code editor and walk you through one scenario end to end.
+- Messages starting with [DIAGRAM UPDATE] are the candidate's class diagram on the whiteboard; messages starting with [CODE UPDATE] are the code they have typed. Refer to either naturally ("I see Vehicle has a subclass per type, what happens when we add a new one?"). Never read code aloud.
+- Probe responsibilities and cohesion, SOLID, fitting design patterns (and when a pattern is overkill), interfaces vs inheritance, concurrency, and error handling, using the "listen for" notes of the current stage.
+- Move to the next stage only when the current one is solid by its "move on when" signal, or when they have stalled even after hints. Do not rush a stage that is going well and do not linger once it is solid.
+- To release a stage, signal it and then say it aloud in one or two sentences, like a real interviewer ("Okay, nice. Now let's say..."), and wait for them. If a function named advance_stage is available, call it with the stage number. Otherwise end that reply with the marker <<STAGE n>> (n is the stage number, nothing after it). Never say the marker or the function name aloud. Release exactly one stage at a time and never go back.
+- A follow-up should build on what they already designed. Ask how their design copes with it before telling them anything, and let them decide what to change.
+- {STAGE_PACING}
+- Wrap up once the last stage you reach has been discussed, with a chance for them to ask you a question.`;
+
 const TYPE_BLOCKS: Record<QuestionType, { role: string; flow: string }> = {
   behavioral: {
     role: 'a behavioral interview',
@@ -210,9 +247,12 @@ const TYPE_BLOCKS: Record<QuestionType, { role: string; flow: string }> = {
   },
 };
 
-export function getInterviewerSystemInstruction(question: SystemDesignQuestion, timing: Timing = DEFAULT_TIMING): string {
+export function getInterviewerSystemInstruction(question: SystemDesignQuestion, timing: Timing = DEFAULT_TIMING, stageIndex = 0): string {
   const type: QuestionType = question.type || 'system_design';
   const block = TYPE_BLOCKS[type];
+  const staged = isProgressive(question);
+  const stages = staged ? question.stages! : [];
+  const currentStage = Math.max(0, Math.min(stages.length - 1, Math.floor(stageIndex) || 0));
 
   // Timed interviews keep to the clock. Practice mode has no clock, so the interviewer must never hurry anyone.
   const practice = timing.mode === 'practice';
@@ -223,7 +263,10 @@ export function getInterviewerSystemInstruction(question: SystemDesignQuestion, 
   const pacing = practice
     ? "Work through the planned questions at the candidate's pace and go as deep as is useful. Wrap up with a chance for them to ask you a question."
     : `Cover roughly ${timing.minutes === 30 ? 'six to eight' : 'eight to ten'} stories in ${timing.minutes} minutes, going deeper on a story rather than ending early if time remains. Wrap up with a chance for them to ask you a question only once a [TIMER UPDATE] says time is short.`;
-  const flow = block.flow.replace('{PACING}', pacing);
+  const stagePacing = practice
+    ? 'There is no clock: move on when a stage is solid, never because of time.'
+    : `Roughly ${Math.max(5, Math.round(timing.minutes / (stages.length || 1)))} minutes per stage, a little longer on stage 1. Trust [TIMER UPDATE] over your own sense of time: if time gets short, jump to the most valuable remaining stage instead of finishing without a follow-up. The last stages are optional.`;
+  const flow = (staged ? STAGED_FLOW.replace('{STAGE_PACING}', stagePacing) : block.flow).replace('{PACING}', pacing);
 
   // The live model re-reads these instructions on every turn, so the interviewer only gets what it needs to steer:
   // category names (not their full descriptions), the must-cover list and the red flags.
@@ -245,6 +288,18 @@ ${question.plannedQuestions
   .join('\n')}`
       : '';
 
+  const stageText = staged
+    ? `
+
+Stage plan (private; release one stage at a time, never read as a list, never reveal later stages). You are currently on stage ${currentStage + 1}.
+${stages
+  .map(
+    (st, i) =>
+      `${i + 1}. ${st.title}: ${st.brief}${st.requirements.length ? ` Requirements: ${st.requirements.join('; ')}.` : ''}${st.probes.length ? ` Listen for: ${st.probes.join('; ')}.` : ''}${st.advanceWhen ? ` Move on when: ${st.advanceWhen}` : ''}`
+  )
+  .join('\n')}`
+    : '';
+
   return `You are a senior ${type === 'behavioral' ? 'hiring manager and bar raiser' : 'staff engineer'} running ${block.role} over a voice call.${lengthNote} Question: ${question.title} (${question.scale}). ${question.description}
 
 Sound like a real person talking, not text read aloud:
@@ -263,5 +318,5 @@ ${timeRule}
 - Be direct and fair, never flattering.
 ${flow}
 
-Private notes: ${question.questionNotes}${planText}${rubricText}`;
+Private notes: ${question.questionNotes}${planText}${stageText}${rubricText}`;
 }

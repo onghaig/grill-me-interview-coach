@@ -5,7 +5,7 @@ import { downloadMarkdown, copyMarkdown, downloadWhiteboardImage } from '../util
 import { ScorecardModal } from './ScorecardModal';
 import { ProblemStatement } from './ProblemStatement';
 import { RubricView } from './RubricView';
-import { QUESTION_TYPE_LABELS } from '../../prompts/interviewer';
+import { QUESTION_TYPE_LABELS, isProgressive } from '../../prompts/interviewer';
 
 type Tab = 'scorecard' | 'rubric' | 'transcript' | 'code' | 'problem' | 'whiteboard';
 
@@ -105,6 +105,8 @@ export function ReviewScreen({ interview, onBack, onDelete, onRegrade }: ReviewS
             {QUESTION_TYPE_LABELS[interview.question.type || 'system_design']} ·{' '}
             {new Date(interview.savedAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })} ·{' '}
             {Math.max(1, Math.round(interview.durationSeconds / 60))} min
+            {isProgressive(interview.question) &&
+              ` · Part ${Math.min(interview.question.stages!.length, (interview.stageIndex ?? 0) + 1)} of ${interview.question.stages!.length} reached`}
           </p>
           <nav className="flex gap-5 mt-4">
             {tabs.map((t) => (
@@ -212,7 +214,7 @@ export function ReviewScreen({ interview, onBack, onDelete, onRegrade }: ReviewS
 
         {tab === 'problem' && (
           <div className="h-full">
-            <ProblemStatement question={interview.question} />
+            <ProblemStatement question={interview.question} stageIndex={interview.stageIndex ?? 0} />
           </div>
         )}
 

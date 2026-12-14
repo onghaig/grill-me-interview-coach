@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cleanSvg, cleanCoding } from './library.ts';
+import { cleanSvg, cleanCoding, isStaleLibraryQuestion } from './library.ts';
+import { LIBRARY_BY_ID } from '../prompts/library.ts';
 
 const svg = '<svg viewBox="0 0 10 10"><rect width="5" height="5" stroke="#94a3b8" fill="none"/></svg>';
 
@@ -28,4 +29,13 @@ test('coding spec needs a valid entry and at least two tests', () => {
   assert.equal(cleanCoding({ ...ok, entry: 'a b; import os' })!.mode, 'none');
   assert.equal(cleanCoding({ ...ok, tests: [ok.tests[0]] })!.mode, 'none');
   assert.equal(cleanCoding(null), undefined);
+});
+
+test('old cached low-level design questions are regenerated, current and other kinds are not', () => {
+  const lld = Object.values(LIBRARY_BY_ID).find((e) => e.list === 'low_level_design');
+  const coding = Object.values(LIBRARY_BY_ID).find((e) => e.list === 'neetcode150');
+  assert.equal(isStaleLibraryQuestion(lld, { title: 'x' }), true);
+  assert.equal(isStaleLibraryQuestion(lld, { format: 'single' }), false);
+  assert.equal(isStaleLibraryQuestion(lld, { format: 'progressive' }), false);
+  assert.equal(isStaleLibraryQuestion(coding, { title: 'x' }), false);
 });
