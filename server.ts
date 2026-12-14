@@ -29,6 +29,7 @@ import { historyBlock, resumeInstruction, ResumeContext } from "./server/resume.
 import { rateLimit } from "./server/limits.ts";
 import { createLiveRecovery } from "./server/liveRecovery.ts";
 import { Timing, DEFAULT_TIMING, normalizeTiming, timingPhrase, gradingTimingNote, timerMessage, clockNote } from "./prompts/timing.ts";
+import { normalizeStages, sanitizeQuestion, clampStageIndex, nextStageIndex, extractStageMarker, isProgressive } from "./server/stages.ts";
 import { generate, extractJson, LlmConfig, LlmError, Provider, PROVIDERS, PROVIDER_LABEL, MODEL_NAME_RE } from "./server/llm.ts";
 
 dotenv.config();
@@ -202,6 +203,8 @@ Then turn it into a well-scoped interview question and a grading rubric. Output 
   "description": "The problem statement given to the candidate, written in Markdown. Start with 1-3 plain sentences. Use \`inline code\` for identifiers and values and **bold** sparingly. coding: after the statement add a '**Example 1**' line followed by a fenced code block with Input / Output (and a one-line explanation), a second example if useful, then a '**Constraints**' line followed by a bullet list. low_level_design: after the statement add a '**Requirements**' line followed by a bullet list of 4-6 concrete requirements. system_design: statement only, plus a '**Requirements**' bullet list only if the user supplied some. Never include the solution.",
   "suggestedRequirements": { "functional": ["..."], "nonFunctional": ["..."] },
   "keyComponents": ["components a strong design usually includes"],
+  "format": "low_level_design only: \"progressive\" or \"single\" (see the rules below). Omit for other types",
+  "stages": "low_level_design with format progressive only: an array of 3 to 5 objects { \"title\": \"2-6 words\", \"brief\": \"1-3 sentences telling the candidate what to design or what changes, no solution\", \"requirements\": [\"2-4 concrete requirements\"], \"probes\": [\"2-4 things the interviewer listens for or asks\"], \"advanceWhen\": \"one sentence: the signal this stage is solid enough to move on\" }. Omit otherwise",
   "questionNotes": "private interviewer notes. system_design: key tradeoffs, numbers, pitfalls. low_level_design: expected entities, relationships, fitting patterns, extension scenarios, concurrency concerns. coding: the optimal solution and its time/space complexity, the brute force, a 3-step hint ladder, tricky edge cases and common bugs",
   "rubric": {
     "categories": [
@@ -217,9 +220,14 @@ Then turn it into a well-scoped interview question and a grading rubric. Output 
     "redFlags": ["3-5 specific mistakes that should count heavily against the candidate"]
   }
 }
+Staged low-level design (low_level_design only). Decide "format":
+- "progressive": a domain of interacting entities that grows naturally in layers, the way a real machine-coding round starts small and the interviewer keeps adding requirements (parking lot, elevator, vending machine, ATM, library management, chess, tic-tac-toe, snake and ladder, expense sharing, food ordering). Most low-level design questions are this.
+- "single": one self-contained component or data structure with no natural layers (an LRU cache class, a rate limiter class, a single design-pattern exercise such as "implement the observer pattern").
+- The candidate's own wording wins: "no follow-ups", "just the core" or "single class" forces "single"; "with follow-ups", "extensions" or "step by step" forces "progressive".
+- For "progressive", stages[0] is the base problem and must match "description" (a small core a candidate can design and sketch in about 10 minutes); do not put stages 2 and later into "description" or "questionNotes". Each later stage is one follow-up that stresses the earlier design (a new entity type, a new pricing or rule policy, concurrency, a new strategy such as payment, persistence or undo) and must not force a rewrite from scratch. Order them by value, because the later ones are optional when time runs out.
 Rules: 5 to 6 categories whose weights are integers summing to exactly 100. Make every signal specific to this question, not generic. Keep every field short: one sentence per description, notes under 150 words. Categories by type:
 - system_design: requirements/scoping, estimation, high-level architecture, deep dive on the hardest part of THIS problem, communication/trade-offs.
-- low_level_design: requirements & use cases, entity and relationship modelling, class/interface design (SOLID, patterns used appropriately), extensibility under a new requirement, code quality of the key methods, concurrency/error handling, communication.
+- low_level_design: requirements & use cases, entity and relationship modelling, class/interface design (SOLID, patterns used appropriately), extensibility under a new requirement (for a progressive question: how the design absorbs each follow-up stage), code quality of the key methods, concurrency/error handling, communication.
 - coding: problem understanding & clarifying questions, approach & algorithm choice, correctness of the implementation, complexity analysis, testing (dry run, edge cases), code quality, communication and handling of hints. If the input is vague, pick the most sensible well-known interpretation.`;
 
 function normalizeRubricQuestion(raw: any, userPrompt: string) {
@@ -242,9 +250,12 @@ function normalizeRubricQuestion(raw: any, userPrompt: string) {
   });
   const difficulty = ["Easy", "Medium", "Hard", "Very Hard"].includes(raw.difficulty) ? raw.difficulty : "Hard";
   const type = ["system_design", "low_level_design", "coding", "behavioral"].includes(raw.type) ? raw.type : "system_design";
+  // Stages only exist for low-level design; anything else is a single-part question
+  const stagePlan = type === "low_level_design" ? (raw.format === "single" ? { format: "single" as const } : normalizeStages(raw.stages)) : {};
   return {
     id: "custom-" + Date.now(),
     type,
+    ...stagePlan,
     title: String(raw.title || userPrompt.slice(0, 80)),
     difficulty,
     scale: String(raw.scale || "Large scale"),
@@ -305,6 +316,12 @@ registerLibraryRoutes(app, {
         q.id = "lib-" + entry.id;
         q.libraryId = entry.id;
         q.type = entry.type;
+        // The catalog decides the type, so settle the stages after it too
+        if (entry.type === "low_level_design") Object.assign(q, raw?.format === "single" ? { format: "single" } : normalizeStages(raw?.stages));
+        else {
+          delete q.format;
+          delete q.stages;
+        }
         q.title = entry.title;
         q.difficulty = entry.difficulty;
         const diagram = cleanSvg(raw?.diagramSvg);
@@ -467,6 +484,9 @@ app.post("/api/grade", requireAuth, perUser, async (req, res) => {
     const llm = llmFromRequest(req, res);
     if (!llm) return;
     const { question, transcript, diagramText, codeText, durationSeconds } = req.body;
+    const gradedQuestion = sanitizeQuestion(question);
+    const stagedGrade = isProgressive(gradedQuestion);
+    const reachedStage = stagedGrade ? clampStageIndex(req.body?.stageIndex, gradedQuestion) : 0;
     const gradeTiming = normalizeTiming(req.body?.timing);
     const qType: string = question?.type || "system_design";
     const roleLine =
@@ -507,7 +527,7 @@ app.post("/api/grade", requireAuth, perUser, async (req, res) => {
           .map((n) => `    {\n      "name": "${n}",\n      "score": number (1-5),\n      "feedback": "1-2 sentences of evidence"\n    }`)
           .join(",\n")
       : qType === "low_level_design"
-      ? ["Requirements & Use Cases", "Entity & Relationship Modelling", "Class & Interface Design (SOLID, Patterns)", "Extensibility & Edge Cases", "Code Quality of Key Methods", "Communication & Drive"]
+      ? ["Requirements & Use Cases", "Entity & Relationship Modelling", "Class & Interface Design (SOLID, Patterns)", stagedGrade ? "Handling Follow-up Requirements" : "Extensibility & Edge Cases", "Code Quality of Key Methods", "Communication & Drive"]
           .map((n) => `    {\n      "name": "${n}",\n      "score": number (1-5),\n      "feedback": "1-2 sentences of evidence"\n    }`)
           .join(",\n")
       : `    {
@@ -553,12 +573,17 @@ In your feedback, say which must-cover topics were hit or missed and call out an
     const kind = qType === "behavioral" ? "behavioral" : qType === "coding" ? "coding" : qType === "low_level_design" ? "low-level design" : "system design";
     const showDiagram = qType !== "behavioral" && !!String(diagramText || "").trim();
     const showCode = qType !== "behavioral" && !!String(codeText || "").trim();
-    const typeNote =
-      qType === "behavioral"
+    const stageNote = stagedGrade
+      ? `This was a staged interview: the candidate started with a small problem and the interviewer added follow-up stages one at a time. Stages (reached up to stage ${reachedStage + 1} of ${gradedQuestion.stages!.length}):
+${gradedQuestion.stages!.map((st, i) => `${i + 1}. ${st.title}: ${st.brief} [${i <= reachedStage ? "reached" : "not reached"}]`).join("\n")}
+Credit how the design absorbed each reached follow-up (how much had to change, extension points, patterns used well or abused, code for the new behavior). Do not penalize unreached stages, since time is limited, and do not credit them either. Comment on pacing across stages.`
+      : "";
+    const typeNote = stageNote ||
+      (qType === "behavioral"
         ? "This was a spoken behavioral interview. Grade on specific examples, the candidate's own actions (I versus we), measurable results, judgment and self-awareness, and credit only what the transcript shows."
         : qType === "coding"
         ? "Judge the correctness and complexity of the final code, whether they tested it, and how many hints they needed."
-        : "";
+        : "");
 
     const gradingPrompt = `You are ${roleLine}. Grade this ${kind} interview strictly on evidence.
 
@@ -640,14 +665,16 @@ Interview focus (private reference): ${q.title}. ${q.description}`;
       : q.type === "low_level_design"
       ? "Mention the main things the system has to do, in a sentence or two, without naming classes or patterns."
       : "Mention the scale in plain spoken numbers, but do not propose any components.";
+  const staged = isProgressive(q);
+  const first = staged ? q.stages![0] : null;
   return `[START OF INTERVIEW] The candidate has just joined the call. Open the ${kind} like a real interviewer, in this order, as natural speech:
 1. Greet them warmly and say you're glad they could make it. Introduce yourself in a few words as their interviewer for today.
 2. In one sentence, explain the format: ${length}, they can talk through their thinking, and they have a whiteboard and a code editor, and you can see both.
-3. Explain the problem in your own words, conversationally, like you're describing it to a colleague. Do not read it verbatim and do not use lists. ${exampleLine}
+3. Explain the problem in your own words, conversationally, like you're describing it to a colleague. Do not read it verbatim and do not use lists. ${exampleLine}${staged ? " This is only the first part: say naturally that you'll build on it as you go, and do not hint at what the later parts are." : ""}
 4. Finish by inviting them to ask any clarifying questions before they start, and ask what they'd like to pin down first.
 This opening is the one exception to the short-turns rule: speak for roughly 20 to 40 seconds, but keep it flowing and friendly, and never reveal the solution.
 
-The problem (private reference, rephrase it naturally): ${q.title}. ${q.description}
+The problem (private reference, rephrase it naturally): ${q.title}. ${staged ? `${first!.brief} Requirements for this first part: ${first!.requirements.join("; ")}.` : q.description}
 Scale or constraints: ${q.scale}`;
 }
 
@@ -695,6 +722,20 @@ wss.on("connection", (clientWs: WebSocket, req) => {
   let timing: Timing = DEFAULT_TIMING;
   let sessionGen = 0;
   let latestCodeContext = "";
+  // Staged low-level design: which stage the interviewer has released (0 is the base problem)
+  let currentStageIndex = 0;
+
+  // The interviewer releases follow-up stages one step at a time (by tool call in voice, by marker in text chat).
+  // Only the public parts of a stage go to the browser; the probes and the move-on signal stay private.
+  const releaseStage = (stageNumber: unknown): boolean => {
+    if (!isProgressive(currentQuestion)) return false;
+    const next = nextStageIndex(currentStageIndex, Number(stageNumber) - 1, currentQuestion);
+    if (next === null) return false;
+    currentStageIndex = next;
+    const st = currentQuestion.stages![next];
+    safeSend(JSON.stringify({ type: "stage", index: next, title: st.title, brief: st.brief, requirements: st.requirements }));
+    return true;
+  };
 
   // Whiteboard and code snapshots are appended to the live conversation, and the model re-reads the whole
   // conversation on every turn. So skip identical snapshots and send at most one per kind every 12 seconds
@@ -772,6 +813,21 @@ wss.on("connection", (clientWs: WebSocket, req) => {
         },
       },
       systemInstruction: liveSetup!.systemInstruction,
+      ...(isProgressive(currentQuestion)
+        ? {
+            tools: [
+              {
+                functionDeclarations: [
+                  {
+                    name: "advance_stage",
+                    description: "Call this when you release the next follow-up stage of the interview, together with saying it aloud. Pass the number of the stage you are releasing (2 for the first follow-up).",
+                    parameters: { type: Type.OBJECT, properties: { stage: { type: Type.INTEGER, description: "The stage number being released, starting at 2." } }, required: ["stage"] },
+                  },
+                ],
+              },
+            ],
+          }
+        : {}),
       inputAudioTranscription: {},
       outputAudioTranscription: {},
       // Push-to-talk is handled by the client (it only sends audio while the key is held), so the user can
@@ -802,6 +858,17 @@ wss.on("connection", (clientWs: WebSocket, req) => {
         );
       },
       onmessage: (liveMsg: any) => {
+        if (liveMsg.toolCall?.functionCalls?.length) {
+          const responses = liveMsg.toolCall.functionCalls.map((fc: any) => {
+            const ok = fc.name === "advance_stage" && releaseStage(fc.args?.stage);
+            return { id: fc.id, name: fc.name, response: { output: ok ? "Stage released. Say it to the candidate now." : "Ignored: release only the next stage, one at a time." } };
+          });
+          try {
+            liveSession?.sendToolResponse({ functionResponses: responses });
+          } catch (err) {
+            console.warn("Could not answer the stage tool call:", (err as any)?.message || err);
+          }
+        }
         if (liveMsg.sessionResumptionUpdate) {
           const u = liveMsg.sessionResumptionUpdate;
           if (u.resumable && u.newHandle) resumeHandle = u.newHandle;
@@ -918,7 +985,7 @@ wss.on("connection", (clientWs: WebSocket, req) => {
   // Helper to generate a conversational turn using Gemini 3.8 Flash
   const generateInterviewerTurn = async (userPrompt: string, isKickoff = false, isEvent = false) => {
     try {
-      const systemInstruction = getInterviewerSystemInstruction(currentQuestion, timing);
+      const systemInstruction = getInterviewerSystemInstruction(currentQuestion, timing, currentStageIndex);
       const coachGuidance = coachNotes.length
         ? `\nPrivate guidance from the evaluator. Act on it in your own words at this turn. Never quote it, never mention an evaluator or coach:\n${coachNotes.map((n) => `- ${n}`).join('\n')}\n`
         : '';
@@ -949,9 +1016,10 @@ Interviewer Spoken Response:`;
 
       if (llmCfg) {
         const reply = await generate(llmCfg, { prompt: promptContext });
-        const replyText = reply.replace(/\[[A-Z][A-Z _-]*(?::[^\]]*)?\]:?/g, "").trim();
+        const { text: replyText, stage: releasedStage } = extractStageMarker(reply.replace(/\[[A-Z][A-Z _-]*(?::[^\]]*)?\]:?/g, "").trim());
         if (replyText) {
           conversationHistory.push({ role: "model", text: replyText });
+          if (releasedStage !== null) releaseStage(releasedStage);
           safeSend(
             JSON.stringify({
               type: "output_transcript",
@@ -1062,18 +1130,7 @@ Interviewer Spoken Response:`;
         if (found) {
           currentQuestion = found;
         } else if (msg.customQuestion) {
-          const cq = msg.customQuestion;
-          currentQuestion = {
-            id: cq.id || "custom",
-            title: cq.title || "Custom System Design",
-            difficulty: cq.difficulty || "Hard",
-            scale: cq.scale || "10M DAU",
-            description: cq.description || "",
-            suggestedRequirements: cq.suggestedRequirements || { functional: [], nonFunctional: [] },
-            keyComponents: cq.keyComponents || [],
-            questionNotes: cq.questionNotes || "Probe on scaling and failure modes.",
-            rubric: cq.rubric,
-          };
+          currentQuestion = sanitizeQuestion(msg.customQuestion);
         }
 
         // Rejoining a saved interview: rebuild from what the server saved, not from what the browser sends
@@ -1085,6 +1142,7 @@ Interviewer Spoken Response:`;
             currentQuestion = d.question as SystemDesignQuestion;
             timing = normalizeTiming(d.timing);
             currentPhase = String(d.phaseLabel || currentPhase);
+            currentStageIndex = clampStageIndex(d.stageIndex, currentQuestion);
             latestCodeContext = String(d.code || "");
             latestDiagramContext = String(d.diagramText || "");
             // The interviewer is about to be given these snapshots, so do not send them again right away
@@ -1104,7 +1162,7 @@ Interviewer Spoken Response:`;
 
         // The earlier conversation goes into the standing instructions, not into replayed turns. Replayed text turns
         // from the "model" side make the voice model carry on in text, which the browser then reads in a robotic voice.
-        const systemInstruction = getInterviewerSystemInstruction(currentQuestion, timing) + (resume ? historyBlock(resume) : "");
+        const systemInstruction = getInterviewerSystemInstruction(currentQuestion, timing, currentStageIndex) + (resume ? historyBlock(resume) : "");
 
         // Text-only interviews never open the voice connection
         const textOnly = msg.voiceAgent === false;

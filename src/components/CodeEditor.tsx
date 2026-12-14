@@ -1,31 +1,77 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Play, ListChecks, X, CheckCircle2, XCircle } from 'lucide-react';
 import type { CodingSpec } from '../../prompts/interviewer';
 import { runPython, summarizeRun, RunResult } from '../utils/pyRunner';
-import hljs from 'highlight.js/lib/core';
-import python from 'highlight.js/lib/languages/python';
-import javascript from 'highlight.js/lib/languages/javascript';
-import typescript from 'highlight.js/lib/languages/typescript';
-import java from 'highlight.js/lib/languages/java';
-import cpp from 'highlight.js/lib/languages/cpp';
-import go from 'highlight.js/lib/languages/go';
-
-hljs.registerLanguage('python', python);
-hljs.registerLanguage('javascript', javascript);
-hljs.registerLanguage('typescript', typescript);
-hljs.registerLanguage('java', java);
-hljs.registerLanguage('cpp', cpp);
-hljs.registerLanguage('go', go);
+import { Annotation, Compartment, EditorState, Extension } from '@codemirror/state';
+import {
+  EditorView,
+  keymap,
+  lineNumbers,
+  highlightActiveLine,
+  highlightActiveLineGutter,
+  highlightSpecialChars,
+  drawSelection,
+  dropCursor,
+  rectangularSelection,
+  crosshairCursor,
+  placeholder,
+} from '@codemirror/view';
+import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
+import {
+  StreamLanguage,
+  bracketMatching,
+  foldGutter,
+  foldKeymap,
+  indentOnInput,
+  indentUnit,
+} from '@codemirror/language';
+import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from '@codemirror/autocomplete';
+import { highlightSelectionMatches, searchKeymap } from '@codemirror/search';
+import { python } from '@codemirror/lang-python';
+import { javascript } from '@codemirror/lang-javascript';
+import { java } from '@codemirror/lang-java';
+import { cpp } from '@codemirror/lang-cpp';
+import { go } from '@codemirror/legacy-modes/mode/go';
+import { vscodeDark } from '@uiw/codemirror-theme-vscode';
+import { indentationMarkers } from '@replit/codemirror-indentation-markers';
 
 export const LANGUAGES = ['Python', 'JavaScript', 'TypeScript', 'Java', 'C++', 'Go'];
-const HLJS_ID: Record<string, string> = {
-  Python: 'python',
-  JavaScript: 'javascript',
-  TypeScript: 'typescript',
-  Java: 'java',
-  'C++': 'cpp',
-  Go: 'go',
-};
+
+const externalChange = Annotation.define<boolean>();
+
+function languageExtension(language: string): Extension {
+  switch (language) {
+    case 'JavaScript':
+      return javascript();
+    case 'TypeScript':
+      return javascript({ typescript: true });
+    case 'Java':
+      return java();
+    case 'C++':
+      return cpp();
+    case 'Go':
+      return StreamLanguage.define(go);
+    default:
+      return python();
+  }
+}
+
+// Sit on the app's dark slate surface while keeping VS Code Dark+ token colours
+const appTheme = EditorView.theme(
+  {
+    '&': { height: '100%', backgroundColor: '#020617', fontSize: '13px' },
+    '&.cm-focused': { outline: 'none' },
+    '.cm-scroller': { fontFamily: "'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace", lineHeight: '1.6' },
+    '.cm-content': { padding: '12px 0' },
+    '.cm-gutters': { backgroundColor: '#020617', borderRight: '1px solid #1e293b', color: '#475569' },
+    '.cm-activeLineGutter': { backgroundColor: '#0f172a', color: '#cbd5e1' },
+    '.cm-activeLine': { backgroundColor: '#0f172a99' },
+    '.cm-tooltip': { backgroundColor: '#0f172a', border: '1px solid #334155', borderRadius: '6px' },
+    '.cm-panels': { backgroundColor: '#0f172a', color: '#e2e8f0' },
+    '.cm-panels input, .cm-panels button': { fontSize: '12px' },
+  },
+  { dark: true },
+);
 
 interface CodeEditorProps {
   code: string;
@@ -37,9 +83,6 @@ interface CodeEditorProps {
   /** Called with a short text version of each run so the interviewer can see it. */
   onRunSummary?: (summary: string) => void;
 }
-
-// Textarea and highlighted <pre> must share exactly the same box metrics
-const SHARED = 'absolute inset-0 m-0 p-4 font-mono text-[13px] leading-[1.6] whitespace-pre overflow-auto tab-size-4';
 
 export function CodeEditor({ code, language, onChange, onLanguageChange, spec, onRunSummary }: CodeEditorProps) {
   const [running, setRunning] = useState<string | null>(null);
@@ -63,53 +106,85 @@ export function CodeEditor({ code, language, onChange, onLanguageChange, spec, o
     }
   };
 
-  const ref = useRef<HTMLTextAreaElement>(null);
-  const preRef = useRef<HTMLPreElement>(null);
+  const hostRef = useRef<HTMLDivElement>(null);
+  const viewRef = useRef<EditorView | null>(null);
+  const langCompartment = useRef(new Compartment());
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  const initial = useRef({ code, language });
 
-  const html = useMemo(() => {
-    try {
-      // Trailing newline keeps the last empty line's height in sync with the textarea
-      return hljs.highlight(code + '\n', { language: HLJS_ID[language] || 'python', ignoreIllegals: true }).value;
-    } catch {
-      return code.replace(/&/g, '&amp;').replace(/</g, '&lt;') + '\n';
-    }
-  }, [code, language]);
+  // Create the editor once
+  useEffect(() => {
+    if (!hostRef.current) return;
+    const view = new EditorView({
+      parent: hostRef.current,
+      state: EditorState.create({
+        doc: initial.current.code,
+        extensions: [
+          lineNumbers(),
+          highlightActiveLineGutter(),
+          highlightSpecialChars(),
+          history(),
+          foldGutter(),
+          drawSelection(),
+          dropCursor(),
+          EditorState.allowMultipleSelections.of(true),
+          indentUnit.of('    '),
+          EditorState.tabSize.of(4),
+          indentOnInput(),
+          bracketMatching(),
+          closeBrackets(),
+          autocompletion(),
+          rectangularSelection(),
+          crosshairCursor(),
+          highlightActiveLine(),
+          highlightSelectionMatches(),
+          indentationMarkers({ highlightActiveBlock: false }),
+          placeholder('Write your code here'),
+          keymap.of([
+            ...closeBracketsKeymap,
+            ...defaultKeymap,
+            ...searchKeymap,
+            ...historyKeymap,
+            ...foldKeymap,
+            ...completionKeymap,
+            indentWithTab,
+          ]),
+          vscodeDark,
+          appTheme,
+          langCompartment.current.of(languageExtension(initial.current.language)),
+          EditorView.updateListener.of((u) => {
+            if (u.docChanged && !u.transactions.some((t) => t.annotation(externalChange))) {
+              onChangeRef.current(u.state.doc.toString());
+            }
+          }),
+        ],
+      }),
+    });
+    viewRef.current = view;
+    return () => {
+      view.destroy();
+      viewRef.current = null;
+    };
+  }, []);
 
-  const syncScroll = () => {
-    if (ref.current && preRef.current) {
-      preRef.current.scrollTop = ref.current.scrollTop;
-      preRef.current.scrollLeft = ref.current.scrollLeft;
-    }
-  };
+  // Language switches
+  useEffect(() => {
+    viewRef.current?.dispatch({ effects: langCompartment.current.reconfigure(languageExtension(language)) });
+  }, [language]);
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    const el = e.currentTarget;
-    const start = el.selectionStart;
-    const end = el.selectionEnd;
-    const setCaret = (pos: number) =>
-      requestAnimationFrame(() => {
-        if (ref.current) ref.current.selectionStart = ref.current.selectionEnd = pos;
+  // Code replaced from outside (resume, restore), without echoing it back as a user edit
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    const current = view.state.doc.toString();
+    if (current !== code) {
+      view.dispatch({
+        changes: { from: 0, to: current.length, insert: code },
+        annotations: externalChange.of(true),
       });
-
-    // Tab inserts spaces instead of moving focus
-    if (e.key === 'Tab') {
-      e.preventDefault();
-      onChange(code.slice(0, start) + '    ' + code.slice(end));
-      setCaret(start + 4);
-      return;
     }
-    // Enter keeps the current line's indentation (and adds one level after a colon/brace)
-    if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey) {
-      e.preventDefault();
-      const lineStart = code.lastIndexOf('\n', start - 1) + 1;
-      const line = code.slice(lineStart, start);
-      const indent = line.match(/^\s*/)?.[0] ?? '';
-      const extra = /[:{(\[]\s*$/.test(line) ? '    ' : '';
-      const insert = '\n' + indent + extra;
-      onChange(code.slice(0, start) + insert + code.slice(end));
-      setCaret(start + insert.length);
-    }
-  };
+  }, [code]);
 
   return (
     <div className="w-full h-full flex flex-col bg-slate-950">
@@ -151,24 +226,7 @@ export function CodeEditor({ code, language, onChange, onLanguageChange, spec, o
         </select>
         </div>
       </div>
-      <div className="flex-1 min-h-0 relative">
-        <pre ref={preRef} aria-hidden className={`${SHARED} pointer-events-none text-slate-200`}>
-          <code className="hljs-code" dangerouslySetInnerHTML={{ __html: html }} />
-        </pre>
-        <textarea
-          ref={ref}
-          value={code}
-          onChange={(e) => onChange(e.target.value)}
-          onKeyDown={handleKeyDown}
-          onScroll={syncScroll}
-          spellCheck={false}
-          autoCapitalize="off"
-          autoCorrect="off"
-          wrap="off"
-          placeholder={`# Write your ${language} here`}
-          className={`${SHARED} w-full h-full resize-none bg-transparent text-transparent caret-slate-100 outline-none placeholder:text-slate-700 selection:bg-indigo-500/40`}
-        />
-      </div>
+      <div ref={hostRef} className="flex-1 min-h-0 overflow-hidden" />
       {(running || result || runError) && (
         <div className="shrink-0 max-h-[45%] overflow-y-auto border-t border-slate-800 bg-slate-900/70 p-3 text-xs font-mono select-text">
           <div className="flex items-center justify-between mb-2">

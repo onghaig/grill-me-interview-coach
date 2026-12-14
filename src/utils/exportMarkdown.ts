@@ -1,5 +1,5 @@
 import { SavedInterview } from './history';
-import { QUESTION_TYPE_LABELS } from '../../prompts/interviewer';
+import { QUESTION_TYPE_LABELS, isProgressive } from '../../prompts/interviewer';
 
 /** Longest backtick run in the text plus one, so code containing ``` can't break out of its fence. */
 function fence(body: string, lang = ''): string {
@@ -56,6 +56,12 @@ export function interviewToMarkdown(iv: SavedInterview, opts: { embedImage?: boo
   out.push(`- Difficulty: ${q.difficulty}`);
   out.push(`- ${type === 'coding' ? 'Constraints' : type === 'low_level_design' ? 'Scope' : type === 'behavioral' ? 'Format' : 'Scale'}: ${q.scale}`, '');
   out.push(q.description.trim(), '');
+  if (isProgressive(q)) {
+    const reached = Math.max(0, Math.min(q.stages!.length - 1, iv.stageIndex ?? 0));
+    out.push(`### Follow-up stages (reached ${reached + 1} of ${q.stages!.length})`, '');
+    q.stages!.slice(1).forEach((st, n) => out.push(`${n + 1}. **${st.title}** (${n + 1 <= reached ? 'reached' : 'not reached'}): ${st.brief}`));
+    out.push('');
+  }
 
   if (q.rubric) {
     out.push('## Grading rubric', '');

@@ -24,6 +24,8 @@ export interface LiveSessionPayload {
   voice: string;
   phase: string;
   phaseLabel: string;
+  /** Staged low-level design: the last stage released. Missing on older saves. */
+  stageIndex?: number;
   elapsedSeconds: number;
   transcript: TranscriptEntry[];
   code: string;

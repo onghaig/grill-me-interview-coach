@@ -64,10 +64,18 @@ export interface LibraryDeps {
   generate: (llm: any, entry: LibraryEntry) => Promise<Record<string, unknown>>;
 }
 
+/**
+ * Low-level design questions saved before staged interviews existed have no "format". They are regenerated the next
+ * time someone opens them, so the question gets its follow-up stages (or is marked single-part).
+ */
+export function isStaleLibraryQuestion(entry: LibraryEntry | undefined, question: Record<string, unknown> | undefined): boolean {
+  return entry?.list === "low_level_design" && !question?.format;
+}
+
 export function registerLibraryRoutes(app: Express, deps: LibraryDeps) {
   app.get("/api/library", requireAuth, async (_req, res) => {
-    const cached = await libraryQuestions().find({}, { projection: { _id: 1 } }).toArray();
-    res.json({ entries: LIBRARY, cached: cached.map((c) => c._id) });
+    const cached = await libraryQuestions().find({}, { projection: { _id: 1, "question.format": 1 } }).toArray();
+    res.json({ entries: LIBRARY, cached: cached.filter((c) => !isStaleLibraryQuestion(LIBRARY_BY_ID[c._id], c.question as any)).map((c) => c._id) });
   });
 
   app.post("/api/library/:id", requireAuth, async (req, res, next) => {
@@ -75,7 +83,8 @@ export function registerLibraryRoutes(app: Express, deps: LibraryDeps) {
     if (!entry) return res.status(404).json({ error: "That question is not in the library." });
     // A question someone already opened costs no tokens and needs no key
     const hit = await libraryQuestions().findOne({ _id: entry.id });
-    if (hit) return res.json({ question: hit.question, cached: true });
+    if (hit && !isStaleLibraryQuestion(entry, hit.question as any)) return res.json({ question: hit.question, cached: true });
+    res.locals.replaceStored = !!hit;
     next();
   }, deps.perUser, async (req: Request, res: Response) => {
     const entry = LIBRARY_BY_ID[String(req.params.id)];
@@ -84,7 +93,8 @@ export function registerLibraryRoutes(app: Express, deps: LibraryDeps) {
       if (!llm) return;
       const question = await deps.generate(llm, entry);
       // If two people opened it at the same moment, keep the first one stored so everyone sees the same question
-      await libraryQuestions().updateOne({ _id: entry.id }, { $setOnInsert: { question, createdAt: Date.now() } }, { upsert: true });
+      // (a stale one is replaced instead, see isStaleLibraryQuestion)
+      await libraryQuestions().updateOne({ _id: entry.id }, res.locals.replaceStored ? { $set: { question, createdAt: Date.now() } } : { $setOnInsert: { question, createdAt: Date.now() } }, { upsert: true });
       const stored = await libraryQuestions().findOne({ _id: entry.id });
       res.json({ question: stored?.question ?? question, cached: false });
     } catch (err) {

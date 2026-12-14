@@ -43,26 +43,3 @@ textarea:focus-visible, select:focus-visible { outline-offset: 0; }
 *::-webkit-scrollbar-track { background: transparent; }
 button { transition-property: color, background-color, border-color, opacity; transition-duration: 150ms; }
 
-/* Code editor syntax colours (highlight.js token classes) */
-.tab-size-4 { tab-size: 4; -moz-tab-size: 4; }
-.hljs-code .hljs-keyword,
-.hljs-code .hljs-selector-tag,
-.hljs-code .hljs-literal,
-.hljs-code .hljs-type { color: #d9ab4c; }
-.hljs-code .hljs-built_in,
-.hljs-code .hljs-title.function_,
-.hljs-code .hljs-title.class_ { color: #7fc4c0; }
-.hljs-code .hljs-title { color: #7fc4c0; }
-.hljs-code .hljs-string,
-.hljs-code .hljs-regexp,
-.hljs-code .hljs-subst { color: #a3c98a; }
-.hljs-code .hljs-number { color: #e0916a; }
-.hljs-code .hljs-comment,
-.hljs-code .hljs-quote { color: #64748b; font-style: italic; }
-.hljs-code .hljs-params,
-.hljs-code .hljs-variable,
-.hljs-code .hljs-attr { color: #e2e8f0; }
-.hljs-code .hljs-meta,
-.hljs-code .hljs-doctag { color: #c9a0c4; }
-.hljs-code .hljs-operator,
-.hljs-code .hljs-punctuation { color: #cbd5e1; }

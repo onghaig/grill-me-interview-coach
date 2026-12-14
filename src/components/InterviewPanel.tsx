@@ -21,12 +21,14 @@ import { InterviewPhase, getPhases, TranscriptEntry } from '../types';
 import { Timing, scaledPhaseMinutes } from '../../prompts/timing';
 import { InterviewerFace } from './InterviewerFace';
 import { Markdown } from './Markdown';
-import { SystemDesignQuestion, SYSTEM_DESIGN_QUESTIONS } from '../../prompts/interviewer';
+import { SystemDesignQuestion, SYSTEM_DESIGN_QUESTIONS, isProgressive } from '../../prompts/interviewer';
 
 interface InterviewPanelProps {
   currentQuestion: SystemDesignQuestion;
   onSelectQuestion: (question: SystemDesignQuestion) => void;
   currentPhase: InterviewPhase;
+  /** Staged low-level design: the last follow-up stage released. */
+  stageIndex?: number;
   onSelectPhase: (phase: InterviewPhase) => void;
   isInterviewActive: boolean;
   onStartInterview: () => void;
@@ -71,6 +73,7 @@ export function InterviewPanel({
   currentQuestion,
   onSelectQuestion,
   currentPhase,
+  stageIndex = 0,
   onSelectPhase,
   isInterviewActive,
   onStartInterview,
@@ -370,6 +373,11 @@ export function InterviewPanel({
           </div>
 
           <div className="flex items-center gap-2">
+            {isProgressive(currentQuestion) && (
+              <span className="text-[11px] font-semibold text-emerald-300 px-1.5 py-0.5 rounded border border-emerald-500/30" title="The interviewer adds follow-ups as you go">
+                Part {stageIndex + 1}
+              </span>
+            )}
             <span className="text-[11px] font-semibold text-indigo-300">
               Phase {activePhaseIndex + 1}/{INTERVIEW_PHASES.length}:{' '}
               <span className="text-slate-200">{INTERVIEW_PHASES[activePhaseIndex].label}</span>

@@ -31,6 +31,7 @@ export function sanitizeSession(b: any): { status: "active" | "paused"; data: Re
       voice: String(b.voice || "").slice(0, 30),
       phase: PHASES.includes(b.phase) ? b.phase : "clarify",
       phaseLabel: String(b.phaseLabel || "").slice(0, 60),
+      stageIndex: Math.max(0, Math.min(9, Math.floor(Number(b.stageIndex)) || 0)),
       elapsedSeconds: Math.max(0, Math.min(86_400, Math.round(Number(b.elapsedSeconds) || 0))),
       transcript: b.transcript.map((t: any) => ({
         id: String(t.id || ""),

@@ -44,6 +44,7 @@ function sanitize(id: string, b: any): Record<string, unknown> | null {
     codeLanguage: String(b.codeLanguage || "Python").slice(0, 30),
     durationSeconds: Math.max(0, Number(b.durationSeconds) || 0),
     timing: normalizeTiming(b.timing),
+    stageIndex: Math.max(0, Math.min(9, Math.floor(Number(b.stageIndex)) || 0)),
     scorecard: b.scorecard && typeof b.scorecard === "object" ? b.scorecard : null,
   };
 }

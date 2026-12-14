@@ -31,6 +31,8 @@ import {
 export default function App() {
   const [currentQuestion, setCurrentQuestion] = useState<SystemDesignQuestion>(SYSTEM_DESIGN_QUESTIONS[0]);
   const [currentPhase, setCurrentPhase] = useState<InterviewPhase>('clarify');
+  // Staged low-level design: the last follow-up stage the interviewer released (0 is the base problem)
+  const [stageIndex, setStageIndex] = useState(0);
   const [isInterviewActive, setIsInterviewActive] = useState(false);
   const [isConnecting, setIsConnecting] = useState(false);
   // A ref as well, so a delayed retry sees the current value instead of a stale one
@@ -90,6 +92,38 @@ export default function App() {
   }, [micSensitivity]);
   const [workspaceTab, setWorkspaceTab] = useState<'problem' | 'whiteboard' | 'code'>('whiteboard');
   const [code, setCode] = useState('');
+  // The problem stays beside the editor so it can be read while typing; width is draggable
+  const [codeProblemPct, setCodeProblemPct] = useState(() => {
+    try {
+      const v = Number(localStorage.getItem('br-code-problem-pct'));
+      return v >= 20 && v <= 60 ? v : 38;
+    } catch {
+      return 38;
+    }
+  });
+  const [codeProblemOpen, setCodeProblemOpen] = useState(true);
+  const codeSplitRef = useRef<HTMLDivElement>(null);
+  const startSplitDrag = (e: React.PointerEvent) => {
+    e.preventDefault();
+    const box = codeSplitRef.current?.getBoundingClientRect();
+    if (!box) return;
+    let pct = codeProblemPct;
+    const move = (ev: PointerEvent) => {
+      pct = Math.min(60, Math.max(20, ((ev.clientX - box.left) / box.width) * 100));
+      setCodeProblemPct(pct);
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      try {
+        localStorage.setItem('br-code-problem-pct', String(Math.round(pct)));
+      } catch {
+        /* the width just will not be remembered */
+      }
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
   const [codeLanguage, setCodeLanguage] = useState('Python');
   const codeDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [micVolume, setMicVolume] = useState(0);
@@ -134,7 +168,7 @@ export default function App() {
   const lastMicVolumeRef = useRef(0);
   const sessionModeRef = useRef<string>('live_socket');
 
-  stateRef.current = { currentQuestion, timing, voice, currentPhase, elapsedSeconds, transcripts, code, codeLanguage, latestDiagramText };
+  stateRef.current = { currentQuestion, timing, voice, currentPhase, stageIndex, elapsedSeconds, transcripts, code, codeLanguage, latestDiagramText };
 
   const showNotice = (text: string, opts?: { detail?: string; sticky?: boolean; onRetry?: () => void }) => setNotice({ text, ...opts });
   useEffect(() => {
@@ -197,6 +231,7 @@ export default function App() {
       voice: st.voice,
       phase: st.currentPhase,
       phaseLabel: getPhases(st.currentQuestion.type).find((p) => p.id === st.currentPhase)?.label ?? '',
+      stageIndex: st.stageIndex,
       elapsedSeconds: st.elapsedSeconds,
       transcript: st.transcripts,
       code: st.code,
@@ -241,6 +276,7 @@ export default function App() {
       sceneRef.current = d.scene ?? [];
       setInitialScene(d.scene && d.scene.length ? d.scene : undefined);
       setCurrentPhase(d.phase as InterviewPhase);
+      setStageIndex(Math.max(0, Math.min((d.question.stages?.length ?? 1) - 1, d.stageIndex ?? 0)));
       setElapsedSeconds(d.elapsedSeconds);
       setScorecard(null);
       setWorkspaceTab(d.question.type === 'coding' ? 'code' : 'whiteboard');
@@ -582,6 +618,7 @@ export default function App() {
     setWorkspaceTab(question.type === 'coding' ? 'code' : 'whiteboard');
     setScorecard(null);
     setCurrentPhase('clarify');
+    setStageIndex(0);
     setElapsedSeconds(0);
     sessionIdRef.current = `ls_${Date.now()}`;
     lastSavedRef.current = '';
@@ -685,6 +722,12 @@ export default function App() {
             appendStreamed('user', msg.text);
           } else if (msg.type === 'output_transcript') {
             appendStreamed('interviewer', msg.text);
+          } else if (msg.type === 'stage') {
+            // The interviewer released the next follow-up; the problem panel shows it from here on
+            if (Number.isInteger(msg.index)) {
+              setStageIndex((prev) => Math.max(prev, msg.index));
+              showNotice(`New follow-up: ${String(msg.title || '').slice(0, 80)}. It is on the Problem tab.`);
+            }
           } else if (msg.type === 'turn_complete') {
             // Only the text-only fallback engine needs browser speech; live mode streams real audio
             if (sessionModeRef.current === 'conversational_engine' && readAloudRef.current && openEntryRef.current?.role === 'interviewer') {
@@ -873,6 +916,7 @@ export default function App() {
     codeText: string;
     durationSeconds: number;
     timing?: Timing;
+    stageIndex?: number;
   }): Promise<ScorecardData> => {
     return api<ScorecardData>('/api/grade', { body: payload, withKey: 'grading' });
   };
@@ -892,6 +936,7 @@ export default function App() {
         codeLanguage,
         durationSeconds: interviewDurationSeconds,
         timing,
+        stageIndex,
         scorecard,
       }
     );
@@ -907,6 +952,7 @@ export default function App() {
       codeText: codeTextFor(entry.code, entry.codeLanguage),
       durationSeconds: entry.durationSeconds,
       timing: entry.timing,
+      stageIndex: entry.stageIndex,
     });
     const updated = { ...entry, scorecard };
     setReviewRecord(updated);
@@ -942,6 +988,7 @@ export default function App() {
         codeLanguage,
         durationSeconds: elapsed,
         timing,
+        stageIndex,
         scorecard: null,
       };
       recordRef.current = record;
@@ -991,6 +1038,7 @@ export default function App() {
         codeText: codeTextFor(code, codeLanguage),
         durationSeconds: elapsed,
         timing,
+        stageIndex,
       });
       if (recordRef.current) {
         recordRef.current = { ...recordRef.current, scorecard: scorecardData };
@@ -1191,23 +1239,55 @@ export default function App() {
             />
           </div>
           <div className={`absolute inset-0 ${workspaceTab === 'problem' ? '' : 'invisible pointer-events-none'}`}>
-            <ProblemStatement question={currentQuestion} />
+            <ProblemStatement question={currentQuestion} stageIndex={stageIndex} />
           </div>
           <div className={`absolute inset-0 ${workspaceTab === 'code' ? '' : 'invisible pointer-events-none'}`}>
-            <CodeEditor
-              code={code}
-              language={codeLanguage}
-              onChange={handleCodeChange}
-              onLanguageChange={handleLanguageChange}
-              spec={currentQuestion.coding}
-              onRunSummary={(summary) => {
-                // Let the interviewer see the latest run, by attaching it to the code it just received
-                const commented = summary.split('\n').map((l) => '# ' + l).join('\n');
-                if (wsRef.current?.readyState === WebSocket.OPEN && code.trim()) {
-                  wsRef.current.send(JSON.stringify({ type: 'code', text: `${code}\n\n# Result of the candidate's last run:\n${commented}`, language: codeLanguage }));
-                }
-              }}
-            />
+            <div ref={codeSplitRef} className="w-full h-full flex">
+              {codeProblemOpen ? (
+                <>
+                  <div style={{ width: `${codeProblemPct}%` }} className="h-full shrink-0 relative">
+                    <ProblemStatement question={currentQuestion} stageIndex={stageIndex} compact />
+                    <button
+                      onClick={() => setCodeProblemOpen(false)}
+                      className="absolute top-2 right-3 text-[11px] text-slate-500 hover:text-slate-300"
+                      title="Hide the problem"
+                    >
+                      Hide
+                    </button>
+                  </div>
+                  <div
+                    onPointerDown={startSplitDrag}
+                    className="w-1 shrink-0 cursor-col-resize bg-slate-800 hover:bg-indigo-500/60 transition-colors"
+                    role="separator"
+                    aria-orientation="vertical"
+                  />
+                </>
+              ) : (
+                <button
+                  onClick={() => setCodeProblemOpen(true)}
+                  className="shrink-0 w-7 h-full border-r border-slate-800 bg-slate-900/60 text-[11px] text-slate-500 hover:text-slate-200 [writing-mode:vertical-rl] py-3"
+                  title="Show the problem"
+                >
+                  Problem
+                </button>
+              )}
+              <div className="flex-1 min-w-0 h-full">
+              <CodeEditor
+                code={code}
+                language={codeLanguage}
+                onChange={handleCodeChange}
+                onLanguageChange={handleLanguageChange}
+                spec={currentQuestion.coding}
+                onRunSummary={(summary) => {
+                  // Let the interviewer see the latest run, by attaching it to the code it just received
+                  const commented = summary.split('\n').map((l) => '# ' + l).join('\n');
+                  if (wsRef.current?.readyState === WebSocket.OPEN && code.trim()) {
+                    wsRef.current.send(JSON.stringify({ type: 'code', text: `${code}\n\n# Result of the candidate's last run:\n${commented}`, language: codeLanguage }));
+                  }
+                }}
+              />
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -1221,6 +1301,7 @@ export default function App() {
             setElapsedSeconds(0);
           }}
           currentPhase={currentPhase}
+          stageIndex={stageIndex}
           onSelectPhase={handlePhaseChange}
           isInterviewActive={isInterviewActive}
           onStartInterview={handleStartInterview}
